@@ -87,6 +87,9 @@ test/                e2e tests + helpers (test DB, app factory)
 | `PRIVATE_FILES_DIR` | In production, this or `PRIVATE_BLOB_READ_WRITE_TOKEN` | CVs on this server instead: a persistent directory that Nginx does **not** serve. Default in development: `.data/private-files` |
 | `APPLICATION_RETENTION_DAYS` | No | Applications and their CVs are deleted this many days after the job's deadline (or the application, if later). Default 180 |
 | `API_DOCS` | No | `true` serves the API reference at `/docs` in production. Off by default there (it maps every endpoint); always on in development |
+| `JOB_IMPORT_API_KEY` | No | The nightly job agent's key (`X-Job-Import-Key` on `/jobs/import`). Unset = import is off. See `docs/JOB_AGENT_PLAN.md` |
+| `JOB_IMPORT_USER_EMAIL` | With the key | The editor account imported jobs are created by (audit log) |
+| `JOB_IMPORT_AUTO_PUBLISH` | No | `true` publishes imported jobs at once. Default: drafts for review |
 | `CORS_ORIGINS` | No | Leave empty: browsers never call the API directly |
 | `ACCESS_TOKEN_TTL_SECONDS` / `REFRESH_TOKEN_DAYS` | No | Default 900 seconds / 30 days |
 

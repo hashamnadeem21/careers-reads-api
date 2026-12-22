@@ -1,5 +1,5 @@
 import { HttpStatus, Injectable } from "@nestjs/common";
-import { and, asc, count, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, ilike, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthUser } from "../auth/auth-user.js";
 import { ApiError } from "../common/api-error.js";
@@ -54,7 +54,7 @@ export interface SaveJobResult {
   message: string;
 }
 
-function toRow(data: JobInput, publishing: Publishing) {
+export function toRow(data: JobInput, publishing: Publishing) {
   return {
     title: data.title,
     company: data.company,
@@ -122,6 +122,8 @@ export class JobsService {
     }
     if (params.status) where.push(statusCondition(params.status));
     if (params.category) where.push(eq(jobs.category, params.category));
+    if (params.origin === "agent") where.push(isNotNull(jobs.sourceUrl));
+    if (params.origin === "manual") where.push(isNull(jobs.sourceUrl));
     const condition = where.length ? and(...where) : undefined;
     const column = SORTS[params.sort];
     const order = params.dir === "asc" ? sql`${column} asc nulls last` : sql`${column} desc nulls last`;
@@ -353,6 +355,9 @@ export class JobsService {
           sample: false,
           postedAt: new Date(),
           deadline: null,
+          // A copy is a new job, not the imported posting (source_url is unique).
+          sourceUrl: null,
+          source: null,
           createdBy: user.id,
         })
         .returning({ id: jobs.id });

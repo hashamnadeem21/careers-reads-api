@@ -89,6 +89,15 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: optional(z.string().regex(/\.apps\.googleusercontent\.com$/, "GOOGLE_CLIENT_ID should end with .apps.googleusercontent.com")),
   /** How long a candidate stays signed in on the website. */
   CANDIDATE_SESSION_DAYS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(365).default(60)),
+  /**
+   * The nightly job agent's key, sent as `X-Job-Import-Key` to `/jobs/import`. It can only add new
+   * jobs. Unset = the import endpoints are off. Generate with: openssl rand -hex 32
+   */
+  JOB_IMPORT_API_KEY: optional(z.string().min(32, "JOB_IMPORT_API_KEY must be at least 32 characters")),
+  /** The staff account (editor) imported jobs are created by, for the audit log. */
+  JOB_IMPORT_USER_EMAIL: optional(z.email()),
+  /** "true": imported jobs go live at once. Default: they're saved as drafts for review. */
+  JOB_IMPORT_AUTO_PUBLISH: z.preprocess(emptyToUndefined, z.enum(["true", "false"]).default("false")),
   /** Comma-separated browser origins allowed by CORS. Empty = CORS off (server-to-server only). */
   CORS_ORIGINS: z.preprocess(
     emptyToUndefined,

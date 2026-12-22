@@ -13,6 +13,8 @@ export const jobListQuerySchema = z.object({
   category: z.preprocess(blankToUndefined, z.string().trim().max(80).optional()),
   /** Staff only: one company account's jobs. Ignored for company accounts. */
   company: z.preprocess(blankToUndefined, z.uuid().optional()),
+  /** "agent": jobs the job agent imported; "manual": jobs made in the admin. */
+  origin: z.preprocess(blankToUndefined, z.enum(["agent", "manual"]).optional()),
   page: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).default(1)),
   sort: z.preprocess(blankToUndefined, z.enum(JOB_SORTS).default("updated")),
   dir: z.preprocess(blankToUndefined, z.enum(["asc", "desc"]).default("desc")),

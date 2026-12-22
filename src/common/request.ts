@@ -2,7 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { Request } from "express";
 import { env } from "../config/env.js";
 
-function safeEqual(a: string, b: string): boolean {
+/** Constant-time string compare, for secrets. */
+export function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);

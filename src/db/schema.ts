@@ -287,6 +287,13 @@ export const jobs = pgTable(
     featured: boolean("featured").notNull().default(false),
     /** Example listing imported for development; never shown in production. */
     sample: boolean("sample").notNull().default(false),
+    /**
+     * The original posting a job was imported from (normalized, see `normalizeSourceUrl`), so the
+     * job agent never posts the same job twice. Null for jobs made in the admin.
+     */
+    sourceUrl: text("source_url").unique(),
+    /** What kind of site it was imported from (`JOB_SOURCES`). Null for jobs made in the admin. */
+    source: text("source"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
