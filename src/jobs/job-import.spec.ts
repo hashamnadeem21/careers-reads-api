@@ -1,4 +1,5 @@
 import { freeSlug, importJobSchema, normalizeSourceUrl } from "./job-import.schemas.js";
+import { isUniqueViolation } from "./job-import.service.js";
 
 describe("normalizeSourceUrl", () => {
   it("gives one string for the same posting", () => {
@@ -61,5 +62,18 @@ describe("importJobSchema", () => {
     expect(parsed).not.toHaveProperty("companyId");
     expect(parsed).not.toHaveProperty("questions");
     expect(parsed.source).toBe("other");
+  });
+});
+
+describe("isUniqueViolation", () => {
+  const violation = { code: "23505", constraint: "jobs_pkey" };
+  it("finds the violation, also when the driver error is wrapped", () => {
+    expect(isUniqueViolation(violation, "jobs_pkey")).toBe(true);
+    expect(isUniqueViolation(new Error("query failed", { cause: violation }), "jobs_pkey")).toBe(true);
+  });
+  it("ignores other constraints and other errors", () => {
+    expect(isUniqueViolation({ code: "23505", constraint: "jobs_source_url_unique" }, "jobs_pkey")).toBe(false);
+    expect(isUniqueViolation({ code: "08006" }, "jobs_pkey")).toBe(false);
+    expect(isUniqueViolation(null, "jobs_pkey")).toBe(false);
   });
 });

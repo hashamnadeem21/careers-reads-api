@@ -57,7 +57,7 @@ A job board can still be used to **discover** that a company is hiring. The agen
    - Both are null for jobs made in the admin, so existing jobs are untouched.
 2. **New env vars** (in [env.ts](../src/config/env.ts), `.env.example` and the README)
    - `JOB_IMPORT_API_KEY`: at least 32 characters. Unset = the endpoint is off.
-   - `JOB_IMPORT_USER_EMAIL`: the "Job Agent" editor account the imports run as (audit log, `created_by`). Created once with `npm run admin:create`.
+   - `JOB_IMPORT_USER_EMAIL`: the "Job Agent" editor account the imports run as (audit log, `created_by`). Created once: see Phase 4. Nobody signs in with it.
 3. **`POST /jobs/import`** (new `JobImportGuard`; the key is sent as `X-Job-Import-Key` and compared in constant time)
    - Body: `{ jobs: [...] }`, 1–60 jobs. Each job uses the same fields as the admin form plus `sourceUrl` and `source`.
    - For each job: normalize `sourceUrl` → skip if it already exists → `parseJobBody` → check the category → make the slug unique (`-2`, `-3`… instead of failing) → insert.
@@ -89,7 +89,9 @@ A job board can still be used to **discover** that a company is hiring. The agen
 
 - [ ] Merge the `feature/job-agent` branch in the API and admin repos.
 - [ ] Run migration `0013` on Neon (`npm run db:migrate`).
-- [ ] Create the Job Agent account: `npm run admin:create` (role: editor).
+- [ ] Create the Job Agent account, then make it an editor:
+  1. `npm run admin:create -- job-agent@careersreads.com "Job Agent"` (with `DATABASE_URL` set to Neon). This creates a **super admin** with a temporary password that nobody needs to use.
+  2. In the admin, open **Users**, find Job Agent and change its role to **Editor**. The import also works with a super admin account, but an editor has fewer rights.
 - [ ] Add `JOB_IMPORT_API_KEY` (`openssl rand -hex 32`) and `JOB_IMPORT_USER_EMAIL` to the production API and redeploy.
 - [ ] Add the same key to the cloud task's environment.
 - [ ] First week: review and bulk-publish the drafts each morning. After that, optionally set `JOB_IMPORT_AUTO_PUBLISH=true`.

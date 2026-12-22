@@ -23,6 +23,17 @@ export interface ImportResult {
 }
 
 const IMPORTS_PER_HOUR = 10;
+/** Tries per job when another run takes the chosen slug first. */
+const SLUG_ATTEMPTS = 3;
+
+/** A Postgres unique violation on `constraint`, also when the driver error is wrapped (`cause`). */
+export function isUniqueViolation(error: unknown, constraint: string): boolean {
+  for (let e: unknown = error, depth = 0; e && typeof e === "object" && depth < 5; e = (e as { cause?: unknown }).cause, depth++) {
+    const { code, constraint: name } = e as { code?: unknown; constraint?: unknown };
+    if (code === "23505" && name === constraint) return true;
+  }
+  return false;
+}
 const LOOKUPS_PER_HOUR = 30;
 
 /**
@@ -77,7 +88,7 @@ export class JobImportService {
     const status = env().JOB_IMPORT_AUTO_PUBLISH === "true" ? "published" : "draft";
     const result: ImportResult = { status, created: [], duplicates: [], rejected: [] };
 
-    // Check every item first; nothing is saved until we know which ones are new and valid.
+    // The request's shape first. Duplicates, the site's own rules and saving are per job, below.
     const candidates: { index: number; title: string; sourceUrl: string; source: string; body: JobBody }[] = [];
     items.forEach((item, index) => {
       const title = typeof (item as { title?: unknown })?.title === "string" ? (item as { title: string }).title : "";
@@ -112,55 +123,57 @@ export class JobImportService {
       });
     });
 
-    // Duplicates: already on Career Reads, or twice in this batch.
-    const urls = candidates.map((c) => c.sourceUrl);
+    // Already on Career Reads. Repeats within the batch are caught in the loop, against saved jobs only.
+    const urls = [...new Set(candidates.map((c) => c.sourceUrl))];
     const existing = urls.length
       ? await this.db.select({ sourceUrl: jobs.sourceUrl }).from(jobs).where(inArray(jobs.sourceUrl, urls))
       : [];
-    const seen = new Set(existing.map((r) => r.sourceUrl));
-    const fresh = candidates.filter((c) => {
-      if (seen.has(c.sourceUrl)) {
-        result.duplicates.push({ index: c.index, title: c.title, sourceUrl: c.sourceUrl });
-        return false;
-      }
-      seen.add(c.sourceUrl);
-      return true;
-    });
+    /** Source links on Career Reads: before this batch, plus every job this batch saves. */
+    const saved = new Set(existing.map((r) => r.sourceUrl));
 
     const jobCategories = new Set(
       (await this.db.select({ slug: categories.slug }).from(categories).where(eq(categories.kind, "job"))).map((c) => c.slug),
     );
-    const takenSlugs = await this.slugsLike(fresh.map((c) => jobSlugFrom(c.body.title.trim(), c.body.company.trim())));
+    const takenSlugs = await this.slugsLike(candidates.map((c) => jobSlugFrom(c.body.title.trim(), c.body.company.trim())));
 
-    for (const c of fresh) {
+    for (const c of candidates) {
+      const duplicate = () => result.duplicates.push({ index: c.index, title: c.title, sourceUrl: c.sourceUrl });
+      // Only a saved job counts: a rejected item earlier in the batch leaves its link free for a valid one.
+      if (saved.has(c.sourceUrl)) {
+        duplicate();
+        continue;
+      }
       const parsed = parseJobBody(c.body);
       if (parsed.data && !jobCategories.has(parsed.data.category)) parsed.errors.category = "Not a job category on Career Reads";
       if (!parsed.data || Object.keys(parsed.errors).length) {
         result.rejected.push({ index: c.index, title: c.title, errors: parsed.errors });
         continue;
       }
-      const slug = freeSlug(parsed.slug, takenSlugs);
+      const data = parsed.data;
       try {
-        const [created] = await this.db
-          .insert(jobs)
-          .values({
-            ...toRow(parsed.data, { status, review: null }),
-            slug,
-            companyId: null,
-            sourceUrl: c.sourceUrl,
-            source: c.source,
-            createdBy: agent.id,
-          })
-          .onConflictDoNothing({ target: jobs.sourceUrl })
-          .returning({ slug: jobs.slug, title: jobs.title });
+        const created = await this.insertWithFreeSlug(parsed.slug, takenSlugs, (slug) =>
+          this.db
+            .insert(jobs)
+            .values({
+              ...toRow(data, { status, review: null }),
+              slug,
+              companyId: null,
+              sourceUrl: c.sourceUrl,
+              source: c.source,
+              createdBy: agent.id,
+            })
+            .onConflictDoNothing({ target: jobs.sourceUrl })
+            .returning({ slug: jobs.slug, title: jobs.title }),
+        );
         if (!created) {
           // Saved by another run between our check and the insert.
-          result.duplicates.push({ index: c.index, title: c.title, sourceUrl: c.sourceUrl });
+          saved.add(c.sourceUrl);
+          duplicate();
           continue;
         }
-        takenSlugs.add(slug);
+        saved.add(c.sourceUrl);
         result.created.push({ ...created, sourceUrl: c.sourceUrl });
-        await this.audit.log(agent, status === "published" ? "imported and published" : "imported", "job", slug, created.title);
+        await this.audit.log(agent, status === "published" ? "imported and published" : "imported", "job", created.slug, created.title);
       } catch (error) {
         this.logger.error(`Could not import "${c.title}": ${error instanceof Error ? error.message : String(error)}`);
         result.rejected.push({ index: c.index, title: c.title, errors: { _: "Could not be saved. Try again in the next run." } });
@@ -177,6 +190,30 @@ export class JobImportService {
     result.rejected.sort((a, b) => a.index - b.index);
     result.duplicates.sort((a, b) => a.index - b.index);
     return result;
+  }
+
+  /**
+   * Inserts with the first free slug. Another run can take that slug between our read and the
+   * insert (the jobs primary key): then the taken slugs are read again and it tries the next one.
+   * A source link conflict isn't an error: `insert` returns no row and the caller counts a duplicate.
+   */
+  private async insertWithFreeSlug<T>(
+    base: string,
+    taken: Set<string>,
+    insert: (slug: string) => Promise<T[]>,
+  ): Promise<T | undefined> {
+    for (let attempt = 1; ; attempt++) {
+      const slug = freeSlug(base, taken);
+      try {
+        const [row] = await insert(slug);
+        taken.add(slug);
+        return row;
+      } catch (error) {
+        if (attempt >= SLUG_ATTEMPTS || !isUniqueViolation(error, "jobs_pkey")) throw error;
+        taken.add(slug);
+        for (const s of await this.slugsLike([base])) taken.add(s);
+      }
+    }
   }
 
   /** Every existing slug that one of these could collide with (the slug itself or a "-2", "-3"… variant). */

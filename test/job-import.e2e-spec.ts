@@ -4,6 +4,7 @@ import request from "supertest";
 import { resetEnvCache } from "../src/config/env.js";
 import type { DbConnection } from "../src/db/client.js";
 import { auditLog, jobs } from "../src/db/schema.js";
+import { JobImportService } from "../src/jobs/job-import.service.js";
 import { createTestApp } from "./helpers/app.js";
 import { bearer, createCategory, createJob, createUser, login } from "./helpers/seed.js";
 import { connectTestDb, resetTestDb } from "./helpers/test-db.js";
@@ -35,6 +36,23 @@ const job = (over: Record<string, unknown> = {}) => ({
   source: "company-site",
   ...over,
 });
+
+/** A complete job row for inserting directly (everything but slug and source link). */
+async function createJobValues() {
+  return {
+    title: "Race Engineer",
+    company: "Acme",
+    country: "Pakistan",
+    workModel: "hybrid",
+    employmentType: "full-time",
+    category: "software-it",
+    experience: "mid",
+    summary: "A job used to test what happens when two runs pick the same address.",
+    applyUrl: "https://acme.test/apply",
+    status: "draft" as const,
+    postedAt: new Date(),
+  };
+}
 
 const setEnv = (values: Record<string, string>) => {
   Object.assign(process.env, values);
@@ -154,6 +172,20 @@ describe("job import", () => {
     expect(res.body.duplicates.map((d: { index: number }) => d.index)).toEqual([0, 2]);
   });
 
+  it("doesn't let a rejected job block a valid one with the same link", async () => {
+    const sourceUrl = "https://careers.systemsltd.test/jobs/retry-in-batch";
+    const res = await http()
+      .post("/jobs/import")
+      .set(asAgent)
+      .send({ jobs: [job({ sourceUrl, category: "astronauts" }), job({ sourceUrl }), job({ sourceUrl })] })
+      .expect(200);
+    expect(res.body.rejected.map((r: { index: number }) => r.index)).toEqual([0]);
+    expect(res.body.created).toHaveLength(1);
+    expect(res.body.created[0].sourceUrl).toBe(sourceUrl);
+    // Only a job that was saved makes a later one a duplicate.
+    expect(res.body.duplicates.map((d: { index: number }) => d.index)).toEqual([2]);
+  });
+
   it("gives jobs with the same title and company their own addresses", async () => {
     const same = { title: "QA Engineer", company: "Arbisoft" };
     const res = await http()
@@ -198,6 +230,38 @@ describe("job import", () => {
     const res = await http().get("/jobs/import/known?days=7").set(asAgent).expect(200);
     expect(res.body.sourceUrls).toContain("https://careers.systemsltd.test/jobs/backend");
     expect(res.body.sourceUrls.every((u: string) => u.startsWith("https://"))).toBe(true);
+  });
+
+  it("tries the next slug when another run took the chosen one first", async () => {
+    // As if another run saved this slug after our list of taken slugs was read.
+    await createJob(connection.db, { category: "software-it", slug: "race-engineer-acme" });
+    const service = app.get(JobImportService) as unknown as {
+      insertWithFreeSlug: (base: string, taken: Set<string>, insert: (slug: string) => Promise<{ slug: string }[]>) => Promise<{ slug: string } | undefined>;
+    };
+    const tried: string[] = [];
+    const row = await service.insertWithFreeSlug("race-engineer-acme", new Set(), async (slug) => {
+      tried.push(slug);
+      return connection.db
+        .insert(jobs)
+        .values({ ...(await createJobValues()), slug, sourceUrl: `https://acme.test/race/${slug}` })
+        .returning({ slug: jobs.slug });
+    });
+    expect(tried).toEqual(["race-engineer-acme", "race-engineer-acme-2"]);
+    expect(row?.slug).toBe("race-engineer-acme-2");
+  });
+
+  it("still reports other database errors", async () => {
+    const service = app.get(JobImportService) as unknown as {
+      insertWithFreeSlug: (base: string, taken: Set<string>, insert: (slug: string) => Promise<unknown[]>) => Promise<unknown>;
+    };
+    let calls = 0;
+    await expect(
+      service.insertWithFreeSlug("boom", new Set(), () => {
+        calls++;
+        return Promise.reject(Object.assign(new Error("connection lost"), { code: "08006" }));
+      }),
+    ).rejects.toThrow("connection lost");
+    expect(calls).toBe(1);
   });
 
   it("rate-limits imports", async () => {
